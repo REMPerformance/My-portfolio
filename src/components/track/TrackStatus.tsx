@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SITE } from "@/lib/site";
-import { PHASES, PHASE_STATE, PORTS_FROM, fLong, fShort, legProgress, plDays, resolve, routeOf, splitRoute, type Shipment } from "@/lib/tracking";
+import { LEG_MODES, PHASES, PHASE_STATE, PORTS_FROM, fLong, fShort, legProgress, plDays, resolve, routeOf, splitRoute, type Shipment } from "@/lib/tracking";
 import { TrackMap } from "./TrackMap";
 
 /* Ilustrácie fáz; trieda hl zvýrazní detail aktuálneho kroku, anim sa jemne hýbe. */
@@ -16,6 +16,13 @@ const ICONS: { a: string; s: React.ReactNode }[] = [
   { a: "trkPulse", s: <><g className="anim"><path d="M8 34a16 16 0 1 1 32 0" /><path d="M24 34l8-10" /><circle cx="24" cy="34" r="2.5" /><path d="M12 34h3M33 34h3M24 18v3M13.5 23.5l2 2M34.5 23.5l-2 2" /></g><path className="hl" d="M8 42h32" /></> },
   { a: "trkPulse", s: <><g className="anim"><circle cx="15" cy="24" r="9" /><circle cx="15" cy="24" r="3" /><path d="M24 24h19M37 24v7" /></g><path className="hl" d="M42 24v5" /></> }
 ];
+
+const LEG_ICON: Record<string, React.ReactNode> = {
+  ship: <svg viewBox="0 0 24 24"><path d="M3 15h18l-2.5 4h-13z" /><path d="M6 15V9h8v6M14 11h3v4" /><path d="M9 9V6h2v3" /></svg>,
+  truck: <svg viewBox="0 0 24 24"><path d="M2 6h12v10H2zM14 9h4l4 4v3h-8" /><circle cx="6" cy="17.5" r="1.8" /><circle cx="17.5" cy="17.5" r="1.8" /></svg>,
+  train: <svg viewBox="0 0 24 24"><path d="M6 3h12v13H6zM6 10h12" /><path d="M8 20l2-4M16 20l-2-4" /><circle cx="9" cy="13" r=".8" /><circle cx="15" cy="13" r=".8" /></svg>,
+  plane: <svg viewBox="0 0 24 24"><path d="M3 13l18-7-5 14-3-6z" /><path d="M13 14l8-8" /></svg>
+};
 
 export const STORE_KEY = "rem-track";
 export type Stored = { vin: string; contract: string; shipment?: Shipment };
@@ -101,6 +108,12 @@ export function TrackStatus({ s }: { s: Shipment }) {
     { k: "Prístav vykládky", v: route.b.n, c: route.b.country },
     { k: "Kam", v: s.destination_place || "Slovensko" }
   ].filter(Boolean) as { k: string; v: string; c?: string }[];
+  const legs = (s.legs || []).filter((l) => l.from || l.to || l.name);
+  const ships = legs.filter((l) => l.mode === "ship");
+  if (ships.length > 1) {
+    const i = facts.findIndex(([k]) => k === "Loď");
+    if (i >= 0) facts[i] = ["Aktuálna loď", facts[i][1]];
+  }
   const [open, setOpen] = useState<Set<number>>(new Set());
   const toggle = (i: number) => setOpen((o) => { const n = new Set(o); if (n.has(i)) n.delete(i); else n.add(i); return n; });
 
@@ -166,6 +179,28 @@ export function TrackStatus({ s }: { s: Shipment }) {
             <div className="trk-route__s" key={i}><span className="trk-lbl">{r.k}</span><b>{r.v}</b>{r.c ? <small>{r.c}</small> : null}</div>
           ))}
         </div>
+        {legs.length > 1 && (
+          <div className="trk-legs">
+            <h3>Úseky prepravy</h3>
+            <ol>
+              {legs.map((l, i) => {
+                const st = l.ata ? "done" : l.atd ? "cur" : "next";
+                const isShip = l.mode === "ship";
+                const when = l.ata ? `${isShip ? "Prílev" : "Príchod"} ${dIso(l.ata)}`
+                  : l.atd ? (l.eta ? `${isShip ? "Očakávaný prílev" : "Očakávaný príchod"} ${dIso(l.eta)}` : "Na ceste")
+                  : l.etd ? `${isShip ? "Odplávanie" : "Odchod"} ${dIso(l.etd)}` : "Termín upresníme";
+                const title = [LEG_MODES[l.mode]?.n || "Preprava", isShip && l.name ? l.name : ""].filter(Boolean).join(" ");
+                return (
+                  <li className={`trk-leg ${st}`} key={i}>
+                    <span className="ic" aria-hidden="true">{LEG_ICON[l.mode] || LEG_ICON.ship}</span>
+                    <div><b>{title}</b><small>{[l.from, l.to].filter(Boolean).join(" → ")}</small></div>
+                    <div className="when">{st === "done" ? <b>Hotovo</b> : st === "cur" ? <b>Na ceste</b> : null}<div>{when}</div></div>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        )}
       </section>
 
       <section className="trk-box">

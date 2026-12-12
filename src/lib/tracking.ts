@@ -14,6 +14,39 @@ export interface Milestone {
   docs?: { name: string; url: string }[]; // dokumenty (PDF) k tomuto kroku
 }
 
+/* ── Úseky prepravy (loď, kamión, vlak, lietadlo) ──
+   Zásielka môže ísť viacerými loďami (napr. feeder a hlavná loď cez prekládkový prístav) a kamiónom.
+   Hlavné polia zásielky (loď, plavba, ETD, ETA…) sa z úsekov dopočítajú, aby mapa a kroky fungovali ako doteraz. */
+export type LegMode = "ship" | "truck" | "train" | "plane";
+export const LEG_MODES: Record<LegMode, { n: string; carrier: string; name: string; ref: string }> = {
+  ship: { n: "Loď", carrier: "Lodná spoločnosť", name: "Loď", ref: "Číslo plavby" },
+  truck: { n: "Kamión", carrier: "Dopravca", name: "Vozidlo", ref: "EČV" },
+  train: { n: "Vlak", carrier: "Dopravca", name: "Vlak", ref: "Číslo spoja" },
+  plane: { n: "Lietadlo", carrier: "Letecká spoločnosť", name: "Lietadlo", ref: "Číslo letu" }
+};
+export interface TransportLeg {
+  mode: LegMode;
+  from?: string; to?: string;        // odkiaľ a kam (prístav, terminál, mesto)
+  carrier?: string; name?: string;   // spoločnosť, názov lode alebo vozidla
+  ref?: string;                      // číslo plavby, EČV, číslo letu
+  container?: string;
+  etd?: string | null; atd?: string | null; eta?: string | null; ata?: string | null;
+}
+export const emptyLeg = (mode: LegMode = "ship"): TransportLeg => ({ mode, from: "", to: "", carrier: "", name: "", ref: "", container: "", etd: null, atd: null, eta: null, ata: null });
+
+/** Hlavné polia zásielky z úsekov: odplávanie z prvej lode, prílev poslednej, aktuálna loď je prvá bez prílevu. */
+export function deriveFromLegs(legs: TransportLeg[]) {
+  const ships = legs.filter((l) => l.mode === "ship");
+  if (!ships.length) return null;
+  const first = ships[0], last = ships[ships.length - 1];
+  const cur = ships.find((l) => !l.ata) || last;
+  return {
+    shipping_line: cur.carrier || last.carrier || "", vessel: cur.name || "", voyage: cur.ref || "",
+    container_no: ships.map((l) => l.container).find(Boolean) || legs.map((l) => l.container).find(Boolean) || "",
+    etd: first.etd || null, atd: first.atd || null, eta: last.eta || null, ata: last.ata || null
+  };
+}
+
 export interface TrackUpdate { id?: string; created_at: string; step: number; text: string; photos: string[]; emailed_at?: string | null; email_to?: string | null }
 
 export interface Shipment {
@@ -35,6 +68,7 @@ export interface Shipment {
   atd?: string | null;
   eta?: string | null;
   ata?: string | null;
+  legs?: TransportLeg[];
   status: "active" | "done" | "hidden";
   milestones: Milestone[];
   updated_at?: string;

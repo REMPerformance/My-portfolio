@@ -6,15 +6,22 @@ import { browserClient } from "@/lib/supabase";
 import { compressImage } from "@/lib/imageImport";
 import { useAdmin } from "@/components/admin/AdminApp";
 import { SITE } from "@/lib/site";
-import { CONTRACT_RE, PHASES, PORTS_FROM, PORTS_TO, VIN_RE, normContract, normVin, resolve, syncSeaDates, todayIso, type Milestone } from "@/lib/tracking";
+import { CONTRACT_RE, LEG_MODES, PHASES, PORTS_FROM, PORTS_TO, VIN_RE, deriveFromLegs, emptyLeg, normContract, normVin, resolve, syncSeaDates, todayIso, type LegMode, type Milestone, type TransportLeg } from "@/lib/tracking";
 
 type Ship = {
   id: string; vin: string; contract_no: string; car_label: string; origin: string; port_from: string; port_to: string;
   pickup_place: string; destination_place: string; shipping_line: string; vessel: string; voyage: string; container_no: string;
   seal_no: string; booking_no: string; bl_no: string; etd: string | null; atd: string | null; eta: string | null; ata: string | null;
   sea_progress: number | null; customer_name: string; customer_email: string; status: "active" | "done" | "hidden";
-  milestones: Milestone[]; admin_note: string; updated_at: string;
+  milestones: Milestone[]; admin_note: string; updated_at: string; legs: TransportLeg[];
 };
+
+/** Staré zásielky bez úsekov: z hlavných polí vyrobí jeden úsek lodou, aby sa dali ďalej upravovať. */
+function seedLegs(d: Ship): TransportLeg[] {
+  if (Array.isArray(d.legs) && d.legs.length) return d.legs;
+  if (!(d.vessel || d.shipping_line || d.voyage || d.container_no || d.etd || d.eta)) return [];
+  return [{ ...emptyLeg("ship"), from: PORTS_FROM[d.port_from]?.n || "", to: PORTS_TO[d.port_to]?.n || "", carrier: d.shipping_line || "", name: d.vessel || "", ref: d.voyage || "", container: d.container_no || "", etd: d.etd, atd: d.atd, eta: d.eta, ata: d.ata }];
+}
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const fDate = (s?: string | null) => (s ? new Date(s + "T12:00:00").toLocaleDateString("sk-SK", { day: "numeric", month: "numeric", year: "numeric" }) : "");
@@ -58,7 +65,7 @@ export default function EditShipment({ params }: { params: Promise<{ id: string 
   const load = useCallback(async () => {
     const { data, error } = await sb.from("shipments").select("*").eq("id", id).maybeSingle();
     if (error || !data) { toast(error?.message || "Zásielka sa nenašla.", true); return; }
-    setS(data as Ship); setDirty(false);
+    setS({ ...(data as Ship), legs: seedLegs(data as Ship) }); setDirty(false);
     const R = resolve((data as Ship).milestones || []);
     const last = [...R.steps].reverse().find((x) => x.st === "done");
     const def = last ?? R.cur ?? R.steps[0];
@@ -75,6 +82,27 @@ export default function EditShipment({ params }: { params: Promise<{ id: string 
     upd({ ...p, milestones: syncSeaDates(s.milestones, next) });
   };
 
+  const setLegs = (legs: TransportLeg[]) => {
+    const d = deriveFromLegs(legs);
+    if (!d) return upd({ legs });
+    upd({ legs, ...d, milestones: syncSeaDates(s.milestones, d) });
+  };
+  const updLeg = (i: number, p: Partial<TransportLeg>) => setLegs(s.legs.map((l, k) => (k === i ? { ...l, ...p } : l)));
+  const addLeg = (mode: LegMode) => {
+    const prev = s.legs[s.legs.length - 1];
+    const l = emptyLeg(mode);
+    l.from = prev?.to || (s.legs.length ? "" : mode === "ship" ? PORTS_FROM[s.port_from]?.n || "" : "");
+    if (mode === "truck" && prev?.mode === "ship") l.to = s.destination_place || "";
+    if (mode === "ship" && prev?.mode === "ship") { l.carrier = prev.carrier; l.container = prev.container; l.to = PORTS_TO[s.port_to]?.n || ""; }
+    setLegs([...s.legs, l]);
+  };
+  const moveLeg = (i: number, dir: -1 | 1) => { const a = [...s.legs]; const j = i + dir; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; setLegs(a); };
+  const delLeg = (i: number) => { if (window.confirm("Odstrániť tento úsek prepravy?")) setLegs(s.legs.filter((_, k) => k !== i)); };
+  const cleanLegs = (legs: TransportLeg[]) => legs.map((l) => {
+    const t = (v?: string | null) => (v || "").trim();
+    return { mode: l.mode, from: t(l.from), to: t(l.to), carrier: t(l.carrier), name: t(l.name), ref: t(l.ref), container: t(l.container).toUpperCase(), etd: l.etd || null, atd: l.atd || null, eta: l.eta || null, ata: l.ata || null };
+  });
+
   const cleanMs = (ms: Milestone[]) => ms.map((m) => Object.fromEntries(Object.entries(m).filter(([, v]) => v !== "" && v !== undefined && v !== false && !(Array.isArray(v) && !v.length))) as unknown as Milestone);
 
   async function save() {
@@ -89,7 +117,7 @@ export default function EditShipment({ params }: { params: Promise<{ id: string 
       pickup_place: t(s.pickup_place), destination_place: t(s.destination_place), shipping_line: t(s.shipping_line), vessel: t(s.vessel), voyage: t(s.voyage),
       container_no: t(s.container_no).toUpperCase(), seal_no: t(s.seal_no), booking_no: t(s.booking_no), bl_no: t(s.bl_no),
       etd: s.etd || null, atd: s.atd || null, eta: s.eta || null, ata: s.ata || null, sea_progress: s.sea_progress,
-      customer_name: t(s.customer_name), customer_email: t(s.customer_email), status: s.status, milestones: cleanMs(s.milestones), admin_note: s.admin_note
+      customer_name: t(s.customer_name), customer_email: t(s.customer_email), status: s.status, milestones: cleanMs(s.milestones), admin_note: s.admin_note, legs: cleanLegs(s.legs)
     }).eq("id", s.id);
     setSaving(false);
     if (error) return toast(error.message, true);
@@ -181,7 +209,9 @@ export default function EditShipment({ params }: { params: Promise<{ id: string 
   const photos = mPhotos ? (ms?.photos || []).slice(0, 6) : [];
   const facts: [string, string][] = [
     ["Trasa", [s.pickup_place, PORTS_FROM[s.port_from]?.n, PORTS_TO[s.port_to]?.n, s.destination_place].filter(Boolean).join(" → ")],
-    ["Loď", [s.vessel, s.voyage && `plavba ${s.voyage}`].filter(Boolean).join(", ")],
+    ...(s.legs.filter((l) => l.mode === "ship").length > 1
+      ? [["Lode", s.legs.filter((l) => l.mode === "ship").map((l) => [l.name, l.from && l.to && `${l.from} → ${l.to}`].filter(Boolean).join(", ")).filter(Boolean).join("; ")] as [string, string]]
+      : [["Loď", [s.vessel, s.voyage && `plavba ${s.voyage}`].filter(Boolean).join(", ")] as [string, string]]),
     ["Kontajner", s.container_no],
     [s.atd ? "Odplávanie" : "Plánované odplávanie", fDate(s.atd || s.etd)],
     [s.ata ? "Prílev" : "Predpokladaný prílev", fDate(s.ata || s.eta)]
@@ -260,18 +290,63 @@ ${photos.length ? `<p>${photos.map((p) => `<a href="${esc(p)}"><img src="${esc(p
               <div className="field"><label htmlFor="s-port_to">Prístav vykládky</label>{sel("port_to", PORTS_TO)}</div>
               {txt("destination_place", "Kam (miesto odovzdania)", "napr. Nitra")}
             </div>
-            <div className="four">
-              {txt("shipping_line", "Lodná spoločnosť", "napr. Glovis, Wallenius")}
-              {txt("vessel", "Loď", "názov lode")}
-              {txt("voyage", "Číslo plavby", "voyage")}
-              {txt("container_no", "Číslo kontajnera", "ABCU1234567")}
+            <div className="shp-legs">
+              {s.legs.length === 0 && <p className="note" style={{ margin: 0 }}>Zatiaľ bez úsekov. Pridajte loď, prípadne ďalšiu loď pri prekládke a kamión.</p>}
+              {s.legs.map((l, i) => {
+                const M = LEG_MODES[l.mode] || LEG_MODES.ship;
+                const isShip = l.mode === "ship";
+                const lt = (k: "from" | "to" | "carrier" | "name" | "ref" | "container", label: string, ph = "") => (
+                  <div className="field"><label htmlFor={`l${i}-${k}`}>{label}</label><input className="input" id={`l${i}-${k}`} placeholder={ph} value={l[k] || ""} onChange={(e) => updLeg(i, { [k]: e.target.value })} /></div>
+                );
+                const ld = (k: "etd" | "atd" | "eta" | "ata", label: string) => (
+                  <div className="field"><label htmlFor={`l${i}-${k}`}>{label}</label><input className="input" type="date" id={`l${i}-${k}`} value={l[k] || ""} onChange={(e) => updLeg(i, { [k]: e.target.value || null })} /></div>
+                );
+                const state = l.ata ? "done" : l.atd ? "cur" : "next";
+                return (
+                  <div className={`shp-leg ${state}`} key={i}>
+                    <div className="shp-leg__h">
+                      <span className="i">{i + 1}</span>
+                      <select className="input" aria-label="Spôsob prepravy" value={l.mode} onChange={(e) => updLeg(i, { mode: e.target.value as LegMode })}>
+                        {Object.entries(LEG_MODES).map(([k, m]) => <option key={k} value={k}>{m.n}</option>)}
+                      </select>
+                      <span className={`st ${state}`}>{{ done: "Hotovo", cur: "Na ceste", next: "Plánovaný" }[state]}</span>
+                      <div className="act">
+                        <button type="button" onClick={() => moveLeg(i, -1)} disabled={i === 0} aria-label="Posunúť vyššie" title="Posunúť vyššie">↑</button>
+                        <button type="button" onClick={() => moveLeg(i, 1)} disabled={i === s.legs.length - 1} aria-label="Posunúť nižšie" title="Posunúť nižšie">↓</button>
+                        <button type="button" onClick={() => delLeg(i)} aria-label="Odstrániť úsek" title="Odstrániť úsek">×</button>
+                      </div>
+                    </div>
+                    <div className="shp-leg__f">
+                      {lt("from", "Odkiaľ", isShip ? "prístav nakládky" : "miesto nakládky")}
+                      {lt("to", "Kam", isShip ? "prístav vykládky" : "miesto vykládky")}
+                      {lt("carrier", M.carrier, isShip ? "napr. Maersk" : "")}
+                      {lt("name", M.name, isShip ? "napr. AL MURAYKH" : "")}
+                      {lt("ref", M.ref, isShip ? "napr. 651W" : "")}
+                      {lt("container", "Kontajner", "ABCU1234567")}
+                    </div>
+                    <div className="shp-leg__f shp-leg__d">
+                      {ld("etd", isShip ? "Odplávanie plán (ETD)" : "Odchod plán")}
+                      {ld("atd", isShip ? "Odplávanie skutočné" : "Odchod skutočný")}
+                      {ld("eta", isShip ? "Prílev plán (ETA)" : "Príchod plán")}
+                      {ld("ata", isShip ? "Prílev skutočný" : "Príchod skutočný")}
+                    </div>
+                  </div>
+                );
+              })}
+              <div className="row-actions">
+                <button type="button" className="rc-btn rc-btn--ghost rc-btn--sm" onClick={() => addLeg("ship")}>+ Pridať loď</button>
+                <button type="button" className="rc-btn rc-btn--ghost rc-btn--sm" onClick={() => addLeg("truck")}>+ Pridať kamión</button>
+              </div>
+              {deriveFromLegs(s.legs) && <p className="note" style={{ margin: 0 }}>Odplávanie berieme z prvej lode, prílev z poslednej. Mapa a krok Námorná preprava sa podľa toho nastavia samé.</p>}
             </div>
-            <div className="four">
-              {dt("etd", "Odplávanie plán (ETD)")}
-              {dt("atd", "Odplávanie skutočné")}
-              {dt("eta", "Prílev plán (ETA)")}
-              {dt("ata", "Prílev skutočný")}
-            </div>
+            {deriveFromLegs(s.legs) === null && (
+              <div className="four">
+                {dt("etd", "Odplávanie plán (ETD)")}
+                {dt("atd", "Odplávanie skutočné")}
+                {dt("eta", "Prílev plán (ETA)")}
+                {dt("ata", "Prílev skutočný")}
+              </div>
+            )}
             <div className="four">
               {txt("bl_no", "Číslo B/L (interné)")}
               {txt("booking_no", "Booking (interné)")}
