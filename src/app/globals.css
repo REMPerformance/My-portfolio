@@ -1199,6 +1199,8 @@ details.fold>div{padding:0 14px 12px}
 .trk-done{fill:none;stroke:var(--rc-red-hi,#e5364f);stroke-linecap:round;stroke-linejoin:round}
 .trk-left{fill:none;stroke:#8d949d;stroke-linecap:round;stroke-linejoin:round;opacity:.8}
 .trk-port circle{fill:#131519;stroke:#f3f4f6}
+.trk-port.ts rect{fill:#131519;stroke:#e5364f}
+.trk-port.ts text{fill:#ffb3bd}
 .trk-port text{fill:#f3f4f6;font-family:var(--body);font-weight:700;paint-order:stroke;stroke:#0c0d10;stroke-linejoin:round}
 .trk-ring{fill:#e5364f;opacity:.35;transform-box:fill-box;transform-origin:center;animation:trkPing 2s ease-out infinite}
 .trk-core{fill:#e5364f;stroke:#0c0d10}
@@ -1534,6 +1536,10 @@ details.fold>div{padding:0 14px 12px}
 .trk-leg .ic svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .trk-leg.cur .ic{background:var(--rc-red-soft);color:var(--rc-red-hi)}
 .trk-leg.done .ic{color:var(--ok)}
+.trk-leg.wait .ic{background:var(--rc-red-soft);color:var(--rc-red-hi)}
+.trk-leg.cur b,.trk-leg.wait .when b{color:var(--rc-red-hi)}
+.trk-voy .track .ts{position:absolute;top:-1px;bottom:-1px;width:2px;margin-left:-1px;background:#e5364f;box-shadow:0 0 0 1px var(--rc-surface)}
+.trk-where b{color:var(--rc-red-hi)}
 .trk-leg b{display:block;font-size:15px}
 .trk-leg small{display:block;color:var(--rc-text-dim);font-size:13px;margin-top:2px}
 .trk-leg .when{text-align:right;font-size:13px;color:var(--rc-text-mid);white-space:nowrap}

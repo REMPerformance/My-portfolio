@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SITE } from "@/lib/site";
-import { LEG_MODES, PHASES, PHASE_STATE, PORTS_FROM, fLong, fShort, legProgress, plDays, resolve, routeOf, splitRoute, type Shipment } from "@/lib/tracking";
+import { LEG_MODES, PHASES, PHASE_STATE, PORTS_FROM, fLong, fShort, legProgress, parseDay, plDays, resolve, routeOf, seaPlan, splitRoute, type Shipment } from "@/lib/tracking";
 import { TrackMap } from "./TrackMap";
 
 /* Ilustrácie fáz; trieda hl zvýrazní detail aktuálneho kroku, anim sa jemne hýbe. */
@@ -57,10 +57,17 @@ export function TrackStatusPage() {
 export function TrackStatus({ s }: { s: Shipment }) {
   const R = resolve(s.milestones || []);
   const { cur, next, allDone, eta, curSince } = R;
-  const leg = legProgress(R.steps, s.sea_progress);
+  const leg0 = legProgress(R.steps, s.sea_progress);
   const route = routeOf(s.port_from, s.port_to);
+  const plan = seaPlan(s.legs, s.port_from, s.port_to);
+  // úseky majú prednosť pred krokmi: poloha podľa toho, ktorá loď už vyplávala a ktorá dorazila
+  const truck = (s.legs || []).find((l) => l.mode !== "ship" && l.atd);
+  const truckP = truck ? (truck.ata ? 1 : (() => { const a = parseDay(truck.atd!)!, e = parseDay(truck.eta || ""); return e && e + 864e5 > a ? Math.max(.05, Math.min(.95, (Date.now() - a) / (e + 864e5 - a))) : .3; })()) : null;
+  const leg = plan && (plan.started || plan.moving) && s.sea_progress === null
+    ? { sea: plan.f, post: plan.f >= 1 ? Math.max(leg0.post, truckP ?? 0) : 0 }
+    : leg0;
   const seaStep = R.steps.find((x) => x.leg === "sea");
-  const sp = splitRoute(route.sea, leg.sea);
+  const sp = splitRoute(plan ? plan.pts : route.sea, leg.sea);
   const now = Date.now();
   const etaDays = eta ? Math.round((eta - new Date().setHours(0, 0, 0, 0)) / 864e5) : null;
   const curPh = allDone ? 6 : cur?.ph ?? 0;
@@ -163,14 +170,15 @@ export function TrackStatus({ s }: { s: Shipment }) {
       <section className="trk-box trk-mapcard">
         <div className="trk-h"><h2>Poloha lode</h2></div>
         <div className="trk-mapgrid">
-          <div className="trk-map dark"><TrackMap from={s.port_from} to={s.port_to} sea={leg.sea} post={leg.post} dest={s.destination_place || "Bratislava"} /></div>
+          <div className="trk-map dark"><TrackMap from={s.port_from} to={s.port_to} sea={leg.sea} post={leg.post} dest={s.destination_place || "Bratislava"} plan={plan} /></div>
           <div className="trk-facts">
             <div className="trk-voy">
               <span className="trk-lbl">Plavba</span>
-              <span className="big">{leg.sea >= 1 ? "Ukončená" : leg.sea > 0 ? `${Math.round(leg.sea * 100)} %` : "Čaká na nakládku"}</span>
-              <div className="track"><i style={{ width: `${Math.round(leg.sea * 100)}%` }} /></div>
+              <span className="big">{leg.sea >= 1 ? "Ukončená" : plan && plan.started && !plan.moving ? "Prekládka" : leg.sea > 0 ? `${Math.round(leg.sea * 100)} %` : "Čaká na nakládku"}</span>
+              <div className="track"><i style={{ width: `${Math.round(leg.sea * 100)}%` }} />{plan?.stops.map((st) => <b key={st.n} className="ts" style={{ left: `${st.f * 100}%` }} title={`Prekládka ${st.n}`} />)}</div>
               <div className="row"><span>{route.a.n}</span><span className="mono">{leg.sea > 0 && leg.sea < 1 ? `zostáva ${Math.round(sp.L * (1 - leg.sea)).toLocaleString("sk-SK")} nm` : `${Math.round(sp.L).toLocaleString("sk-SK")} nm`}</span><span>{route.b.n}</span></div>
             </div>
+            {plan && leg.post === 0 ? <div className="trk-fact trk-where"><span>Kde je kontajner</span><b>{plan.where}</b></div> : null}
             {facts.map(([k, v, mono]) => <div className="trk-fact" key={k}><span>{k}</span><b className={mono ? "mono" : undefined}>{v}</b></div>)}
           </div>
         </div>
@@ -184,7 +192,9 @@ export function TrackStatus({ s }: { s: Shipment }) {
             <h3>Úseky prepravy</h3>
             <ol>
               {legs.map((l, i) => {
-                const st = l.ata ? "done" : l.atd ? "cur" : "next";
+                const shipIdx = legs.filter((x, j) => j < i && x.mode === "ship").length;
+                const waitHere = plan && !plan.moving && l.mode === "ship" && plan.curShip === shipIdx && plan.started;
+                const st = l.ata ? "done" : l.atd ? "cur" : waitHere ? "wait" : "next";
                 const isShip = l.mode === "ship";
                 const when = l.ata ? `${isShip ? "Prílev" : "Príchod"} ${dIso(l.ata)}`
                   : l.atd ? (l.eta ? `${isShip ? "Očakávaný prílev" : "Očakávaný príchod"} ${dIso(l.eta)}` : "Na ceste")
@@ -194,7 +204,7 @@ export function TrackStatus({ s }: { s: Shipment }) {
                   <li className={`trk-leg ${st}`} key={i}>
                     <span className="ic" aria-hidden="true">{LEG_ICON[l.mode] || LEG_ICON.ship}</span>
                     <div><b>{title}</b><small>{[l.from, l.to].filter(Boolean).join(" → ")}</small></div>
-                    <div className="when">{st === "done" ? <b>Hotovo</b> : st === "cur" ? <b>Na ceste</b> : null}<div>{when}</div></div>
+                    <div className="when">{st === "done" ? <b>Hotovo</b> : st === "cur" ? <b>Na ceste</b> : st === "wait" ? <b>Čaká na nakládku</b> : null}<div>{when}</div></div>
                   </li>
                 );
               })}

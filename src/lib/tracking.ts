@@ -266,3 +266,86 @@ export function syncSeaDates(ms: Milestone[], d: { etd?: string | null; atd?: st
   if (load && !load.from && (d.atd || d.etd)) load.from = d.atd || d.etd || undefined;
   return out;
 }
+
+/* ── Úseky na mape: prekládkové prístavy a aktuálna poloha kontajnera ── */
+const fold = (v: string) => v.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const ALIAS: Record<string, string> = { ningbo: "ningbo", ningpo: "ningbo", incheon: "incheon", inchon: "incheon", incchon: "incheon", pusan: "busan", busan: "busan", shanghai: "shanghai", sanghaj: "shanghai" };
+/** Súradnice prístavu podľa názvu napísaného v úseku (bez diakritiky, aj podľa kľúča prístavu). */
+export function findPort(name?: string): P | null {
+  if (!name) return null;
+  const f = fold(name.split(/[,(]/)[0]);
+  if (!f) return null;
+  const key = ALIAS[f] || f;
+  const all: Record<string, { n: string; ll: P }> = { ...PORTS_FROM, ...PORTS_TO };
+  if (all[key]) return all[key].ll;
+  for (const p of Object.values(all)) { const n = fold(p.n.split("/")[0]); if (n === f || n.startsWith(f) || f.startsWith(n)) return p.ll; }
+  return null;
+}
+
+function nearestSeg(pts: P[], ll: P) {
+  let best = { i: 1, d: Infinity };
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((ll[0] - a[0]) * dx + (ll[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    const d = hav(ll, [a[0] + dx * t, a[1] + dy * t]);
+    if (d < best.d) best = { i, d };
+  }
+  return best;
+}
+const fracAt = (pts: P[], idx: number) => { let c = 0, L = 0; for (let i = 1; i < pts.length; i++) { const h = hav(pts[i - 1], pts[i]); if (i <= idx) c += h; L += h; } return L ? c / L : 0; };
+
+export interface SeaPlan {
+  pts: P[];                                   // námorná trasa s prekládkovými prístavmi
+  stops: { ll: P; n: string; f: number }[];   // prekládky (hranice medzi loďami)
+  bounds: number[];                           // začiatok a koniec každej lode na trase (0 až 1)
+  f: number;                                  // aktuálna poloha na trase
+  moving: boolean;                            // kontajner je na lodi
+  started: boolean;                           // prvá loď už vyplávala
+  where: string;                              // kde je kontajner, text pre zákazníka
+  curShip: number;                            // index aktuálnej lode (alebo -1)
+}
+
+/** Z úsekov lodí vyrobí trasu cez prekládkové prístavy a určí, kde je kontajner. Bez lodí v úsekoch vráti null. */
+export function seaPlan(legs: TransportLeg[] | undefined, from: string, to: string, now = Date.now()): SeaPlan | null {
+  const ships = (legs || []).filter((l) => l.mode === "ship");
+  if (!ships.length) return null;
+  const base = routeOf(from, to).sea;
+  const pts = [...base];
+  const stopsRaw: { ll: P; n: string }[] = [];
+  for (let k = 0; k < ships.length - 1; k++) {
+    const n = ships[k].to || ships[k + 1].from || "";
+    const ll = findPort(n);
+    if (ll) stopsRaw.push({ ll, n });
+  }
+  const stops: SeaPlan["stops"] = [];
+  for (const st of stopsRaw) {
+    const ns = nearestSeg(pts, st.ll);
+    // prístav vložíme do trasy, loď doň zatočí; ak je hneď pri začiatku trasy, posunieme za prvý bod
+    const at = Math.max(1, ns.i);
+    pts.splice(at, 0, st.ll);
+    stops.push({ ll: st.ll, n: st.n, f: 0 });
+  }
+  for (const st of stops) st.f = fracAt(pts, pts.indexOf(st.ll));
+  stops.sort((a, b) => a.f - b.f);
+  // hranice lodí: ak prekládku nepoznáme, rozdelíme rovnomerne
+  const bounds = [0];
+  for (let k = 1; k < ships.length; k++) bounds.push(stops.length === ships.length - 1 ? stops[k - 1].f : k / ships.length);
+  bounds.push(1);
+
+  const DAYMS = 864e5;
+  const portName = (k: number) => (k === 0 ? ships[0].from : ships[k - 1].to || ships[k].from) || "prístave";
+  for (let k = 0; k < ships.length; k++) {
+    const l = ships[k];
+    if (l.ata) continue;
+    const name = l.name ? `lodi ${l.name}` : "lodi";
+    if (l.atd) {
+      const a = parseDay(l.atd)!, e = parseDay(l.eta || "");
+      const p = e && e + DAYMS > a ? Math.max(.02, Math.min(.98, (now - a) / (e + DAYMS - a))) : .1;
+      return { pts, stops, bounds, f: bounds[k] + (bounds[k + 1] - bounds[k]) * p, moving: true, started: true, curShip: k, where: `Na ${name}${l.to ? `, smer ${l.to}` : ""}` };
+    }
+    const started = k > 0;
+    return { pts, stops, bounds, f: bounds[k], moving: false, started, curShip: k, where: started ? `V prístave ${portName(k)}, čaká na nakládku na ${name}` : `V prístave ${portName(0)}, čaká na nakládku${l.name ? ` na ${name}` : ""}` };
+  }
+  const last = ships[ships.length - 1];
+  return { pts, stops, bounds, f: 1, moving: false, started: true, curShip: -1, where: `Vyložené v prístave ${last.to || "vykládky"}` };
+}
